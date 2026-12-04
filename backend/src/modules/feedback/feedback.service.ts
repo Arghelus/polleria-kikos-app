@@ -1,0 +1,7 @@
+import { AppError } from "../../core/app-error";import { AuthUser } from "../../types/auth";import { orderRepository } from "../orders/order.repository";import { feedbackRepository } from "./feedback.repository";
+export const feedbackService={
+ async rate(user:AuthUser,orderId:number,score:number,comment?:string){const order=await orderRepository.findById(orderId);if(!order||order.clienteId!==user.id)throw new AppError(403,'Pedido no autorizado');if(order.estado!=='ENTREGADO')throw new AppError(409,'Solo puedes calificar un pedido entregado');if(await feedbackRepository.ratingByOrder(orderId))throw new AppError(409,'Este pedido ya fue calificado');const id=await feedbackRepository.createRating(orderId,score,comment);return {id,puntuacion:score,comentario:comment}},
+ async incident(user:AuthUser,orderId:number|null,type:string,description:string){if(orderId){const order=await orderRepository.findById(orderId);if(!order||(user.rol==='CLIENTE'&&order.clienteId!==user.id))throw new AppError(403,'Pedido no autorizado')}const id=await feedbackRepository.createIncident(user.id,orderId,type,description);return {id}},
+ async list(user:AuthUser){if(user.rol==='CLIENTE')return feedbackRepository.listIncidents(undefined,user.id);return feedbackRepository.listIncidents(user.rol==='SUPERVISOR'?user.sedeId:undefined)},
+ async update(user:AuthUser,id:number,status:string){if(!['SUPERVISOR','CEO'].includes(user.rol))throw new AppError(403,'No autorizado');await feedbackRepository.updateIncident(id,status);return {actualizada:true}},
+};

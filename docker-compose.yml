@@ -1,0 +1,20 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: kikos_db
+      MYSQL_USER: kikos
+      MYSQL_PASSWORD: kikos_dev
+      MYSQL_ROOT_PASSWORD: root_dev
+      TZ: America/Lima
+    ports:
+      - "3307:3306"
+    volumes:
+      - kikos_mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+volumes:
+  kikos_mysql:

@@ -1,0 +1,1 @@
+import { Router } from "express";import { allowRoles,requireAuth } from "../../middlewares/auth.middleware";import { summary } from "./dashboard.controller";const r=Router();r.use(requireAuth);r.get('/',allowRoles('SUPERVISOR','CEO'),summary);export default r;

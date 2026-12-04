@@ -1,0 +1,6 @@
+class ReservationModel {
+ const ReservationModel({required this.id,required this.codigo,required this.cliente,required this.sedeId,required this.sede,required this.inicio,required this.fin,required this.fecha,required this.hora,required this.personas,required this.estado,this.fechaLlegada,this.fechaFinalizacion});
+ final int id,sedeId,personas;final String codigo,cliente,sede,inicio,fin,fecha,hora,estado;final String? fechaLlegada,fechaFinalizacion;
+ factory ReservationModel.fromJson(Map<String,dynamic> j)=>ReservationModel(id:(j['id'] as num).toInt(),codigo:j['codigo'] as String,cliente:j['cliente'] as String,sedeId:(j['sedeId'] as num).toInt(),sede:j['sede'] as String,inicio:j['inicio'] as String,fin:j['fin'] as String,fecha:j['fecha'] as String,hora:j['hora'] as String,personas:(j['personas'] as num).toInt(),estado:j['estado'] as String,fechaLlegada:j['fechaLlegada'] as String?,fechaFinalizacion:j['fechaFinalizacion'] as String?);
+}
+class ReservationSlot { const ReservationSlot({required this.hora,required this.horaFin,required this.disponibles,required this.habilitado});final String hora,horaFin;final int disponibles;final bool habilitado;factory ReservationSlot.fromJson(Map<String,dynamic> j)=>ReservationSlot(hora:j['hora'],horaFin:j['horaFin'],disponibles:(j['disponibles'] as num).toInt(),habilitado:j['habilitado'] as bool);}

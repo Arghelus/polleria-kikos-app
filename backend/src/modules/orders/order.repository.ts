@@ -1,0 +1,50 @@
+import { ResultSetHeader, RowDataPacket } from "mysql2";
+import { db } from "../../config/database";
+import { publicCode } from "../../utils/codes";
+
+export type OrderStatus = "PENDIENTE"|"APROBADO"|"EN_PREPARACION"|"LISTO_PARA_ENTREGA"|"ASIGNADO"|"EN_RUTA"|"ENTREGADO"|"RECHAZADO"|"CANCELADO";
+export interface OrderItem { productId:number; nombre:string; cantidad:number; precio:number; subtotal:number; }
+export interface Order {
+  id:number; codigo:string; clienteId:number; cliente:string; sedeId:number; sede:string; direccionId:number; direccion:string; referencia:string; zona:string;
+  latitud:number; longitud:number; items:OrderItem[]; subtotal:number; costoDelivery:number; descuento:number; total:number; estado:OrderStatus;
+  riderId?:number; rider?:string; loteId?:number; creadoEn:string;
+}
+
+type OrderRow=RowDataPacket & {id_pedido:number;codigo_pedido:string;id_usuario:number;cliente:string;id_sede:number;sede:string;id_direccion:number;direccion:string;referencia:string|null;zona:string;latitud:number;longitud:number;subtotal:number;costo_delivery:number;descuento:number;total:number;estado:OrderStatus;creado_en:string;id_motorizado:number|null;rider:string|null;id_lote:number|null;};
+type ItemRow=RowDataPacket & {id_pedido:number;id_producto:number;nombre:string;cantidad:number;precio_unitario:number;subtotal:number;};
+
+const orderSelect=`SELECT p.id_pedido,p.codigo_pedido,p.id_usuario,CONCAT(u.nombres,' ',u.apellidos) cliente,p.id_sede,s.nombre sede,p.id_direccion,d.direccion,d.referencia,COALESCE(d.alias,s.nombre) zona,d.latitud,d.longitud,p.subtotal,p.costo_delivery,p.descuento,p.total,p.estado,DATE_FORMAT(p.fecha_pedido,'%Y-%m-%dT%H:%i:%s') creado_en,le.id_motorizado,CONCAT(ur.nombres,' ',ur.apellidos) rider,le.id_lote
+FROM pedido p JOIN usuario u ON u.id_usuario=p.id_usuario JOIN sede s ON s.id_sede=p.id_sede JOIN direccion_cliente d ON d.id_direccion=p.id_direccion
+LEFT JOIN (SELECT id_pedido,MAX(id_lote) id_lote FROM lote_pedido GROUP BY id_pedido) lp ON lp.id_pedido=p.id_pedido LEFT JOIN lote_entrega le ON le.id_lote=lp.id_lote AND le.estado IN ('ASIGNADO','EN_RUTA','FINALIZADO')
+LEFT JOIN empleado er ON er.id_empleado=le.id_motorizado LEFT JOIN usuario ur ON ur.id_usuario=er.id_usuario`;
+
+async function attachItems(rows:OrderRow[]):Promise<Order[]>{
+ if(!rows.length)return[];const ids=rows.map(r=>r.id_pedido);const ph=ids.map(()=>'?').join(',');
+ const [items]=await db.query<ItemRow[]>(`SELECT dp.id_pedido,dp.id_producto,pr.nombre,dp.cantidad,dp.precio_unitario,dp.subtotal FROM detalle_pedido dp JOIN producto pr ON pr.id_producto=dp.id_producto WHERE dp.id_pedido IN (${ph}) ORDER BY dp.id_detalle`,ids);
+ const mapItems=new Map<number,OrderItem[]>();for(const i of items){const list=mapItems.get(i.id_pedido)??[];list.push({productId:i.id_producto,nombre:i.nombre,cantidad:i.cantidad,precio:Number(i.precio_unitario),subtotal:Number(i.subtotal)});mapItems.set(i.id_pedido,list)}
+ return rows.map(r=>({id:r.id_pedido,codigo:r.codigo_pedido,clienteId:r.id_usuario,cliente:r.cliente,sedeId:r.id_sede,sede:r.sede,direccionId:r.id_direccion,direccion:r.direccion,referencia:r.referencia??'',zona:r.zona,latitud:Number(r.latitud),longitud:Number(r.longitud),items:mapItems.get(r.id_pedido)??[],subtotal:Number(r.subtotal),costoDelivery:Number(r.costo_delivery),descuento:Number(r.descuento),total:Number(r.total),estado:r.estado,riderId:r.id_motorizado??undefined,rider:r.rider??undefined,loteId:r.id_lote??undefined,creadoEn:r.creado_en}));
+}
+async function query(where='',params:unknown[]=[]):Promise<Order[]>{const [rows]=await db.query<OrderRow[]>(`${orderSelect} ${where} ORDER BY p.fecha_pedido DESC`,params);return attachItems(rows)}
+
+export const orderRepository={
+ findAll:(sedeId?:number)=>sedeId?query('WHERE p.id_sede=?',[sedeId]):query(),
+ findByClient:(id:number)=>query('WHERE p.id_usuario=?',[id]),
+ findByRider:(id:number)=>query('WHERE le.id_motorizado=?',[id]),
+ async findById(id:number){return (await query('WHERE p.id_pedido=?',[id]))[0]},
+ async ensureAddress(userId:number,data:{direccion:string;referencia:string;alias:string;latitud:number;longitud:number}){
+  const [rows]=await db.query<(RowDataPacket&{id_direccion:number})[]>(`SELECT id_direccion FROM direccion_cliente WHERE id_usuario=? AND direccion=? AND estado='ACTIVA' LIMIT 1`,[userId,data.direccion]);if(rows[0]){await db.execute(`UPDATE direccion_cliente SET referencia=?,alias=?,latitud=?,longitud=? WHERE id_direccion=?`,[data.referencia,data.alias,data.latitud,data.longitud,rows[0].id_direccion]);return rows[0].id_direccion}
+  const [r]=await db.execute<ResultSetHeader>(`INSERT INTO direccion_cliente(id_usuario,alias,direccion,referencia,latitud,longitud,es_predeterminada,estado) VALUES (?,?,?,?,?,?,FALSE,'ACTIVA')`,[userId,data.alias,data.direccion,data.referencia,data.latitud,data.longitud]);return r.insertId;
+ },
+ async create(data:{clienteId:number;sedeId:number;direccionId:number;items:OrderItem[];subtotal:number;costoDelivery:number;descuento:number;total:number;observaciones?:string}){
+  const conn=await db.getConnection();try{await conn.beginTransaction();const code=publicCode('K');const [r]=await conn.execute<ResultSetHeader>(`INSERT INTO pedido(codigo_pedido,id_usuario,id_sede,id_direccion,estado,subtotal,costo_delivery,descuento,total,observaciones) VALUES (?,?,?,?,'PENDIENTE',?,?,?,?,?)`,[code,data.clienteId,data.sedeId,data.direccionId,data.subtotal,data.costoDelivery,data.descuento,data.total,data.observaciones??null]);for(const i of data.items)await conn.execute(`INSERT INTO detalle_pedido(id_pedido,id_producto,cantidad,precio_unitario,subtotal,observacion) VALUES (?,?,?,?,?,NULL)`,[r.insertId,i.productId,i.cantidad,i.precio,i.subtotal]);await conn.execute(`INSERT INTO historial_estado_pedido(id_pedido,estado_anterior,estado_nuevo,id_usuario_responsable) VALUES (?,NULL,'PENDIENTE',?)`,[r.insertId,data.clienteId]);await conn.commit();const created=await this.findById(r.insertId);if(!created)throw new Error('No se pudo recuperar el pedido');return created}catch(e){await conn.rollback();throw e}finally{conn.release()}
+ },
+ async updateStatus(order:Order,status:OrderStatus,responsible?:number,observation?:string){const conn=await db.getConnection();try{await conn.beginTransaction();const [changed]=await conn.execute<ResultSetHeader>(`UPDATE pedido SET estado=? WHERE id_pedido=? AND estado=?`,[status,order.id,order.estado]);if(changed.affectedRows!==1)throw new Error('El pedido cambió de estado mientras se procesaba la solicitud');await conn.execute(`INSERT INTO historial_estado_pedido(id_pedido,estado_anterior,estado_nuevo,id_usuario_responsable,observacion) VALUES (?,?,?,?,?)`,[order.id,order.estado,status,responsible??null,observation??null]);await conn.commit();const updated=await this.findById(order.id);if(!updated)throw new Error('No se pudo recuperar el pedido');return updated}catch(e){await conn.rollback();throw e}finally{conn.release()}},
+ async setSedeAndPending(order:Order,newSedeId:number,responsible:number){const conn=await db.getConnection();try{await conn.beginTransaction();const [changed]=await conn.execute<ResultSetHeader>(`UPDATE pedido SET id_sede=?,estado='PENDIENTE' WHERE id_pedido=? AND estado=?`,[newSedeId,order.id,order.estado]);if(changed.affectedRows!==1)throw new Error('El pedido cambió mientras se procesaba la reubicación');await conn.execute(`INSERT INTO historial_estado_pedido(id_pedido,estado_anterior,estado_nuevo,id_usuario_responsable,observacion) VALUES (?,?,'PENDIENTE',?,'Pedido reubicado a otra sede')`,[order.id,order.estado,responsible]);await conn.commit();const updated=await this.findById(order.id);if(!updated)throw new Error('No se pudo recuperar el pedido');return updated}catch(e){await conn.rollback();throw e}finally{conn.release()}},
+ async ensureConfirmation(order:Order,hash:string){await db.execute(`INSERT INTO confirmacion_entrega(id_pedido,codigo_hash) VALUES (?,?) ON DUPLICATE KEY UPDATE codigo_hash=VALUES(codigo_hash)`,[order.id,hash])},
+ async confirmation(orderId:number){const [r]=await db.query<(RowDataPacket&{id_confirmacion:number;codigo_hash:string;intentos:number;validado:number})[]>(`SELECT id_confirmacion,codigo_hash,intentos,validado FROM confirmacion_entrega WHERE id_pedido=? LIMIT 1`,[orderId]);return r[0]},
+ async failedConfirmation(id:number){await db.execute(`UPDATE confirmacion_entrega SET intentos=intentos+1 WHERE id_confirmacion=?`,[id])},
+ async validateConfirmation(id:number){await db.execute(`UPDATE confirmacion_entrega SET validado=TRUE,fecha_validacion=NOW() WHERE id_confirmacion=?`,[id])},
+ async createRelocation(order:Order,destinationId:number,motive:string){const [r]=await db.execute<ResultSetHeader>(`INSERT INTO reubicacion_pedido(id_pedido,id_sede_origen,id_sede_destino,motivo,estado) VALUES (?,?,?,?,'PROPUESTA')`,[order.id,order.sedeId,destinationId,motive]);return r.insertId},
+ async relocations(orderId:number){const [rows]=await db.query<(RowDataPacket&{id_reubicacion:number;id_sede_origen:number;id_sede_destino:number;origen:string;destino:string;motivo:string;estado:string;fecha_propuesta:string})[]>(`SELECT r.id_reubicacion,r.id_sede_origen,r.id_sede_destino,so.nombre origen,sd.nombre destino,r.motivo,r.estado,DATE_FORMAT(r.fecha_propuesta,'%Y-%m-%dT%H:%i:%s') fecha_propuesta FROM reubicacion_pedido r JOIN sede so ON so.id_sede=r.id_sede_origen JOIN sede sd ON sd.id_sede=r.id_sede_destino WHERE r.id_pedido=? ORDER BY r.id_reubicacion DESC`,[orderId]);return rows},
+ async respondRelocation(id:number,accepted:boolean){const [changed]=await db.execute<ResultSetHeader>(`UPDATE reubicacion_pedido SET estado=?,fecha_respuesta=NOW() WHERE id_reubicacion=? AND estado='PROPUESTA'`,[accepted?'ACEPTADA':'RECHAZADA',id]);if(changed.affectedRows!==1)return undefined;const [rows]=await db.query<(RowDataPacket&{id_pedido:number;id_sede_destino:number;id_sede_origen:number})[]>(`SELECT id_pedido,id_sede_destino,id_sede_origen FROM reubicacion_pedido WHERE id_reubicacion=?`,[id]);return rows[0]},
+};

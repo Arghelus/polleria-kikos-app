@@ -1,0 +1,5 @@
+import { NextFunction,Request,Response } from 'express';import { z } from 'zod';import { addressRepository } from './address.repository';
+const schema=z.object({alias:z.string().min(1).max(50).default('Dirección'),direccion:z.string().min(5).max(255),referencia:z.string().max(255).optional(),latitud:z.number(),longitud:z.number(),predeterminada:z.boolean().optional()});
+export async function listAddresses(req:Request,res:Response,next:NextFunction){try{res.json({ok:true,direcciones:await addressRepository.list(req.user!.id)})}catch(e){next(e)}}
+export async function createAddress(req:Request,res:Response,next:NextFunction){try{res.status(201).json({ok:true,direccion:await addressRepository.create(req.user!.id,schema.parse(req.body))})}catch(e){next(e)}}
+export async function setDefaultAddress(req:Request,res:Response,next:NextFunction){try{const d=await addressRepository.setDefault(req.user!.id,Number(req.params.id));if(!d){res.status(404).json({ok:false,mensaje:'Dirección no encontrada'});return;}res.json({ok:true,direccion:d})}catch(e){next(e)}}
